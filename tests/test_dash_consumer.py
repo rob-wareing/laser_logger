@@ -11,14 +11,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from serial_monitor.dash_consumer import (
 	fetch_dashboard_state,
+	fetch_latest_event_metadata,
 	fetch_latest_record,
 	find_most_recent_event_file,
 	format_age,
+	format_latest_db_entry,
 	format_latest_value_display,
+	load_dropdown_config,
 	load_event_plot_series,
 	main,
 	measurement_state_from_clicks,
 	MeasurementEventRecorder,
+	update_event_metadata,
 )
 
 
@@ -212,6 +216,20 @@ class TestDashConsumer(unittest.TestCase):
 			try:
 				row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='events'").fetchone()
 				self.assertIsNotNone(row)
+				columns = [item[1] for item in conn.execute("PRAGMA table_info(events)").fetchall()]
+				self.assertEqual(
+					columns,
+					[
+						"eventId",
+						"vehicleType",
+						"vehicleUsage",
+						"lane",
+						"specialCharacter",
+						"notes",
+						"validMeasurement",
+						"dateTime",
+					],
+				)
 			finally:
 				conn.close()
 
@@ -235,7 +253,7 @@ class TestDashConsumer(unittest.TestCase):
 			conn = sqlite3.connect(data_dir / "events.db")
 			try:
 				row = conn.execute(
-					'SELECT "Event ID", "Vehicle type", "Vehicle usage", "Lane", "Special character", "Notes", "Valid measurement" FROM events'
+					"SELECT eventId, vehicleType, vehicleUsage, lane, specialCharacter, notes, validMeasurement, dateTime FROM events"
 				).fetchone()
 				self.assertIsNotNone(row)
 				assert row is not None
@@ -246,8 +264,73 @@ class TestDashConsumer(unittest.TestCase):
 				self.assertEqual(row[4], "")
 				self.assertEqual(row[5], "")
 				self.assertEqual(row[6], 1)
+				self.assertTrue(isinstance(row[7], str) and len(row[7]) > 0)
 			finally:
 				conn.close()
+
+	def test_dropdown_config_loads_from_file(self) -> None:
+		with tempfile.TemporaryDirectory() as tmp_dir:
+			config_path = Path(tmp_dir) / "dropdowns.json"
+			config_path.write_text(
+				'{"vehicleType": ["Car"], "vehicleUsage": ["Private"], "lane": ["Lane 1"], "specialCharacter": ["None"]}',
+				encoding="utf-8",
+			)
+			loaded = load_dropdown_config(config_path)
+			self.assertEqual(loaded["vehicleType"], ["Car"])
+			self.assertEqual(loaded["vehicleUsage"], ["Private"])
+			self.assertEqual(loaded["lane"], ["Lane 1"])
+			self.assertEqual(loaded["specialCharacter"], ["None"])
+
+	def test_latest_event_metadata_can_be_updated(self) -> None:
+		with tempfile.TemporaryDirectory() as tmp_dir:
+			data_dir = Path(tmp_dir)
+			recorder = MeasurementEventRecorder(data_dir=data_dir, min_valid=1, gap_seconds=1.0)
+			recorder.process_record({"timestamp": "2026-04-16 10:00:00.000", "line": "N 055 1000"})
+			recorder.stop()
+
+			db_path = data_dir / "events.db"
+			entry = fetch_latest_event_metadata(db_path)
+			self.assertIsNotNone(entry)
+			assert entry is not None
+
+			updated = update_event_metadata(
+				db_path,
+				event_id=str(entry["eventId"]),
+				vehicle_type="Car",
+				vehicle_usage="Private",
+				lane="Lane 1",
+				special_character="None",
+				notes="Observed normally",
+				valid_measurement=False,
+			)
+			self.assertTrue(updated)
+
+			updated_entry = fetch_latest_event_metadata(db_path)
+			self.assertIsNotNone(updated_entry)
+			assert updated_entry is not None
+			self.assertEqual(updated_entry["vehicleType"], "Car")
+			self.assertEqual(updated_entry["vehicleUsage"], "Private")
+			self.assertEqual(updated_entry["lane"], "Lane 1")
+			self.assertEqual(updated_entry["specialCharacter"], "None")
+			self.assertEqual(updated_entry["notes"], "Observed normally")
+			self.assertEqual(updated_entry["validMeasurement"], 0)
+
+	def test_format_latest_db_entry_for_none_and_row(self) -> None:
+		self.assertEqual(format_latest_db_entry(None), "No database entries yet.")
+		text = format_latest_db_entry(
+			{
+				"eventId": "event-1",
+				"vehicleType": "Car",
+				"vehicleUsage": "Private",
+				"lane": "Lane 1",
+				"specialCharacter": "None",
+				"notes": "n",
+				"validMeasurement": 1,
+				"dateTime": "2026-04-16T10:00:00",
+			}
+		)
+		self.assertIn("EventID: event-1", text)
+		self.assertIn("DateTime: 2026-04-16T10:00:00", text)
 
 
 if __name__ == "__main__":

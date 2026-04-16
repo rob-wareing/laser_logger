@@ -9,10 +9,29 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, TextIO
+from typing import Any, Callable, TextIO
 
 from .ipc_client import send_ipc_command
 from .reader import parse_direction_speed_distance
+
+
+EVENT_COLUMNS = [
+	"eventId",
+	"vehicleType",
+	"vehicleUsage",
+	"lane",
+	"specialCharacter",
+	"notes",
+	"validMeasurement",
+	"dateTime",
+]
+
+DEFAULT_DROPDOWN_CONFIG: dict[str, list[str]] = {
+	"vehicleType": ["Unknown"],
+	"vehicleUsage": ["Unknown"],
+	"lane": ["Unknown"],
+	"specialCharacter": ["None"],
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -136,6 +155,226 @@ def is_valid_measurement(direction: str, speed: str, distance: str) -> bool:
 	return bool(direction and speed and distance)
 
 
+def load_dropdown_config(config_path: Path) -> dict[str, list[str]]:
+	try:
+		with open(config_path, encoding="utf-8") as fh:
+			loaded = json.load(fh)
+	except (FileNotFoundError, json.JSONDecodeError, OSError):
+		return DEFAULT_DROPDOWN_CONFIG.copy()
+
+	config = DEFAULT_DROPDOWN_CONFIG.copy()
+	for key in DEFAULT_DROPDOWN_CONFIG:
+		values = loaded.get(key)
+		if isinstance(values, list):
+			cleaned = [str(value) for value in values if str(value).strip()]
+			if cleaned:
+				config[key] = cleaned
+	return config
+
+
+def _normalize_column_name(name: str) -> str:
+	return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+	row = conn.execute(
+		"SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?",
+		(table_name,),
+	).fetchone()
+	return row is not None
+
+
+def _create_events_table(conn: sqlite3.Connection) -> None:
+	conn.execute(
+		"""
+		CREATE TABLE IF NOT EXISTS events (
+			eventId TEXT PRIMARY KEY,
+			vehicleType TEXT,
+			vehicleUsage TEXT,
+			lane TEXT,
+			specialCharacter TEXT,
+			notes TEXT,
+			validMeasurement INTEGER,
+			dateTime TEXT
+		)
+		"""
+	)
+
+
+def _event_columns(conn: sqlite3.Connection) -> list[str]:
+	rows = conn.execute("PRAGMA table_info(events)").fetchall()
+	return [str(row[1]) for row in rows]
+
+
+def _row_value(row: dict[str, Any], *candidates: str, default: Any = "") -> Any:
+	normalized = {_normalize_column_name(key): value for key, value in row.items()}
+	for candidate in candidates:
+		key = _normalize_column_name(candidate)
+		if key in normalized:
+			return normalized[key]
+	return default
+
+
+def _as_int_bool(value: Any) -> int:
+	if isinstance(value, bool):
+		return 1 if value else 0
+	if isinstance(value, (int, float)):
+		return 1 if value else 0
+	text = str(value).strip().lower()
+	return 1 if text in {"1", "true", "yes", "y"} else 0
+
+
+def _map_legacy_event_row(row: dict[str, Any]) -> tuple[Any, ...]:
+	event_id = str(
+		_row_value(row, "eventId", "Event ID", "event_id", default=str(uuid.uuid4()))
+	)
+	vehicle_type = str(_row_value(row, "vehicleType", "Vehicle type", default=""))
+	vehicle_usage = str(_row_value(row, "vehicleUsage", "Vehicle usage", default=""))
+	lane = str(_row_value(row, "lane", "Lane", default=""))
+	special_character = str(_row_value(row, "specialCharacter", "Special character", default=""))
+	notes = str(_row_value(row, "notes", "Notes", default=""))
+	valid_measurement = _as_int_bool(_row_value(row, "validMeasurement", "Valid measurement", default=0))
+	date_time = str(_row_value(row, "dateTime", "datetime", "DateTime", default=datetime.now().isoformat()))
+	return (
+		event_id,
+		vehicle_type,
+		vehicle_usage,
+		lane,
+		special_character,
+		notes,
+		valid_measurement,
+		date_time,
+	)
+
+
+def _insert_event_row(conn: sqlite3.Connection, values: tuple[Any, ...]) -> None:
+	conn.execute(
+		"""
+		INSERT OR REPLACE INTO events (
+			eventId,
+			vehicleType,
+			vehicleUsage,
+			lane,
+			specialCharacter,
+			notes,
+			validMeasurement,
+			dateTime
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		""",
+		values,
+	)
+
+
+def _migrate_events_table(conn: sqlite3.Connection) -> None:
+	conn.row_factory = sqlite3.Row
+	legacy_rows = [dict(row) for row in conn.execute("SELECT * FROM events").fetchall()]
+	conn.execute("ALTER TABLE events RENAME TO events_legacy")
+	_create_events_table(conn)
+	for row in legacy_rows:
+		_insert_event_row(conn, _map_legacy_event_row(row))
+	conn.execute("DROP TABLE events_legacy")
+
+
+def fetch_latest_event_metadata(db_path: Path) -> dict[str, Any] | None:
+	if not db_path.exists():
+		return None
+	conn = sqlite3.connect(db_path)
+	conn.row_factory = sqlite3.Row
+	try:
+		row = conn.execute(
+			"""
+			SELECT eventId, vehicleType, vehicleUsage, lane, specialCharacter, notes, validMeasurement, dateTime
+			FROM events
+			ORDER BY dateTime DESC, rowid DESC
+			LIMIT 1
+			"""
+		).fetchone()
+		if row is None:
+			return None
+		return {key: row[key] for key in EVENT_COLUMNS}
+	finally:
+		conn.close()
+
+
+def fetch_event_metadata_by_id(db_path: Path, event_id: str) -> dict[str, Any] | None:
+	if not db_path.exists():
+		return None
+	conn = sqlite3.connect(db_path)
+	conn.row_factory = sqlite3.Row
+	try:
+		row = conn.execute(
+			"""
+			SELECT eventId, vehicleType, vehicleUsage, lane, specialCharacter, notes, validMeasurement, dateTime
+			FROM events
+			WHERE eventId = ?
+			LIMIT 1
+			""",
+			(event_id,),
+		).fetchone()
+		if row is None:
+			return None
+		return {key: row[key] for key in EVENT_COLUMNS}
+	finally:
+		conn.close()
+
+
+def update_event_metadata(
+	db_path: Path,
+	*,
+	event_id: str,
+	vehicle_type: str,
+	vehicle_usage: str,
+	lane: str,
+	special_character: str,
+	notes: str,
+	valid_measurement: bool,
+) -> bool:
+	if not db_path.exists():
+		return False
+	conn = sqlite3.connect(db_path)
+	try:
+		cursor = conn.execute(
+			"""
+			UPDATE events
+			SET vehicleType = ?,
+				vehicleUsage = ?,
+				lane = ?,
+				specialCharacter = ?,
+				notes = ?,
+				validMeasurement = ?
+			WHERE eventId = ?
+			""",
+			(
+				vehicle_type,
+				vehicle_usage,
+				lane,
+				special_character,
+				notes,
+				1 if valid_measurement else 0,
+				event_id,
+			),
+		)
+		conn.commit()
+		return cursor.rowcount > 0
+	finally:
+		conn.close()
+
+
+def format_latest_db_entry(entry: dict[str, Any] | None) -> str:
+	if entry is None:
+		return "No database entries yet."
+	return (
+		f"EventID: {entry['eventId']} | "
+		f"VehicleType: {entry['vehicleType'] or '-'} | "
+		f"VehicleUsage: {entry['vehicleUsage'] or '-'} | "
+		f"Lane: {entry['lane'] or '-'} | "
+		f"SpecialCharacter: {entry['specialCharacter'] or '-'} | "
+		f"ValidMeasurement: {bool(entry['validMeasurement'])} | "
+		f"DateTime: {entry['dateTime'] or '-'}"
+	)
+
+
 def _to_float(value: str) -> float | None:
 	try:
 		return float(value)
@@ -239,20 +478,14 @@ class MeasurementEventRecorder:
 		self.data_dir.mkdir(parents=True, exist_ok=True)
 		conn = sqlite3.connect(self._db_path)
 		try:
-			conn.execute(
-				"""
-				CREATE TABLE IF NOT EXISTS events (
-					"Event ID" TEXT PRIMARY KEY,
-					"Vehicle type" TEXT,
-					"Vehicle usage" TEXT,
-					"Lane" TEXT,
-					"Special character" TEXT,
-					"Notes" TEXT,
-					"Valid measurement" INTEGER,
-					"datetime" TEXT					
-				)
-				"""
-			)
+			if not _table_exists(conn, "events"):
+				_create_events_table(conn)
+				conn.commit()
+				return
+
+			existing_columns = _event_columns(conn)
+			if set(existing_columns) != set(EVENT_COLUMNS):
+				_migrate_events_table(conn)
 			conn.commit()
 		finally:
 			conn.close()
@@ -260,21 +493,18 @@ class MeasurementEventRecorder:
 	def _insert_event_row(self, event_id: str, valid_measurement: bool) -> None:
 		conn = sqlite3.connect(self._db_path)
 		try:
-			conn.execute(
-				"""
-				INSERT INTO events (
-					"Event ID",
-					"Vehicle type",
-					"Vehicle usage",
-					"Lane",
-					"Special character",
-					"Notes",
-					"Valid measurement",
-					"datetime"
-				)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-				""",
-				(event_id, "", "", "", "", "", 1 if valid_measurement else 0, datetime.now().isoformat()),
+			_insert_event_row(
+				conn,
+				(
+					event_id,
+					"",
+					"",
+					"",
+					"",
+					"",
+					1 if valid_measurement else 0,
+					datetime.now().isoformat(),
+				),
 			)
 			conn.commit()
 		finally:
@@ -392,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
 		parser.error("--event-gap-seconds must be greater than zero")
 
 	try:
-		from dash import Dash, Input, Output, dcc, html
+		from dash import Dash, Input, Output, State, dcc, html
 	except ImportError:
 		print("Dash is not installed. Install dependencies with: pip install -e .", file=sys.stderr)
 		return 2
@@ -402,6 +632,8 @@ def main(argv: list[str] | None = None) -> int:
 		min_valid=args.event_min_valid,
 		gap_seconds=args.event_gap_seconds,
 	)
+	db_path = Path("data") / "events.db"
+	dropdown_config = load_dropdown_config(Path("config") / "dashboard_dropdowns.json")
 
 	app = Dash(__name__)
 	data_dir = Path("data")
@@ -444,11 +676,129 @@ def main(argv: list[str] | None = None) -> int:
 					"gap": "0.25rem",
 				},
 			),
+			html.Div("No database entries yet.", id="db-latest-entry", style={"marginTop": "1rem", "color": "#333"}),
+			html.Div(
+				[
+					html.Div("VehicleType"),
+					dcc.Dropdown(
+						id="input-vehicle-type",
+						options=[{"label": value, "value": value} for value in dropdown_config["vehicleType"]],
+					),
+					html.Div("VehicleUsage", style={"marginTop": "0.5rem"}),
+					dcc.Dropdown(
+						id="input-vehicle-usage",
+						options=[{"label": value, "value": value} for value in dropdown_config["vehicleUsage"]],
+					),
+					html.Div("Lane", style={"marginTop": "0.5rem"}),
+					dcc.Dropdown(
+						id="input-lane",
+						options=[{"label": value, "value": value} for value in dropdown_config["lane"]],
+					),
+					html.Div("SpecialCharacter", style={"marginTop": "0.5rem"}),
+					dcc.Dropdown(
+						id="input-special-character",
+						options=[{"label": value, "value": value} for value in dropdown_config["specialCharacter"]],
+					),
+					html.Div("Notes", style={"marginTop": "0.5rem"}),
+					dcc.Textarea(id="input-notes", style={"width": "100%", "height": "80px"}),
+					html.Div("ValidMeasurement", style={"marginTop": "0.5rem"}),
+					dcc.RadioItems(
+						id="input-valid-measurement",
+						options=[
+							{"label": "True", "value": True},
+							{"label": "False", "value": False},
+						],
+						value=True,
+						inline=True,
+					),
+					html.Button("Save Metadata", id="save-db-metadata", n_clicks=0, style={"marginTop": "0.75rem"}),
+					html.Div("", id="db-save-status", style={"marginTop": "0.5rem", "color": "#2c3e50"}),
+				],
+				style={"marginTop": "1rem", "padding": "0.75rem", "border": "1px solid #ddd", "borderRadius": "0.5rem"},
+			),
+			dcc.Store(id="latest-event-id"),
 			dcc.Graph(id="recent-event-plot", style={"marginTop": "1rem", "height": "340px"}),
 			dcc.Interval(id="refresh", interval=args.refresh_ms, n_intervals=0),
 		],
 		style={"fontFamily": "Arial, sans-serif", "padding": "1rem"},
 	)
+
+	@app.callback(
+		Output("db-latest-entry", "children"),
+		Output("latest-event-id", "data"),
+		Input("refresh", "n_intervals"),
+	)
+	def _refresh_latest_db(_n: int):
+		try:
+			entry = fetch_latest_event_metadata(db_path)
+			if entry is None:
+				return format_latest_db_entry(None), None
+			return format_latest_db_entry(entry), entry["eventId"]
+		except sqlite3.Error as exc:
+			return f"Database error: {exc}", None
+
+	@app.callback(
+		Output("input-vehicle-type", "value"),
+		Output("input-vehicle-usage", "value"),
+		Output("input-lane", "value"),
+		Output("input-special-character", "value"),
+		Output("input-notes", "value"),
+		Output("input-valid-measurement", "value"),
+		Input("latest-event-id", "data"),
+	)
+	def _load_latest_metadata(event_id: str | None):
+		if not event_id:
+			return None, None, None, None, "", True
+		entry = fetch_event_metadata_by_id(db_path, event_id)
+		if entry is None:
+			return None, None, None, None, "", True
+		return (
+			entry["vehicleType"] or None,
+			entry["vehicleUsage"] or None,
+			entry["lane"] or None,
+			entry["specialCharacter"] or None,
+			entry["notes"] or "",
+			bool(entry["validMeasurement"]),
+		)
+
+	@app.callback(
+		Output("db-save-status", "children"),
+		Input("save-db-metadata", "n_clicks"),
+		State("latest-event-id", "data"),
+		State("input-vehicle-type", "value"),
+		State("input-vehicle-usage", "value"),
+		State("input-lane", "value"),
+		State("input-special-character", "value"),
+		State("input-notes", "value"),
+		State("input-valid-measurement", "value"),
+	)
+	def _save_metadata(
+		n_clicks: int | None,
+		event_id: str | None,
+		vehicle_type: str | None,
+		vehicle_usage: str | None,
+		lane: str | None,
+		special_character: str | None,
+		notes: str | None,
+		valid_measurement: bool | None,
+	):
+		if not n_clicks:
+			return ""
+		if not event_id:
+			return "No event is available to update."
+		updated = update_event_metadata(
+			db_path,
+			event_id=event_id,
+			vehicle_type=vehicle_type or "",
+			vehicle_usage=vehicle_usage or "",
+			lane=lane or "",
+			special_character=special_character or "",
+			notes=notes or "",
+			valid_measurement=bool(valid_measurement),
+		)
+		if not updated:
+			return "No matching event found to update."
+		return "Metadata saved."
 
 	@app.callback(
 		Output("measurement-state", "children"),

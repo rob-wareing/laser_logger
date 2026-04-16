@@ -13,7 +13,7 @@ python -m venv .venv
 ## Usage
 
 ```bash
- COM3 --baud 9600
+serial-monitor COM3 --baud 9600
 ```
 
 Examples:
@@ -78,14 +78,45 @@ Event database:
 - The consumer creates a SQLite database at `data/events.db`.
 - Table name: `events`.
 - A row is inserted whenever a new event CSV is created.
-- Columns:
-	- Event ID (unique, CSV naming convention)
-	- Vehicle type
-	- Vehicle usage
-	- Lane
-	- Special character
-	- Notes
-	- Valid measurement (True/False stored as 1/0)
+- Column names:
+	- `eventId` (unique, CSV naming convention)
+	- `vehicleType`
+	- `vehicleUsage`
+	- `lane`
+	- `specialCharacter`
+	- `notes`
+	- `validMeasurement` (True/False stored as 1/0)
+	- `dateTime` (ISO timestamp)
+
+Dashboard database metadata editor:
+
+- The dashboard shows the latest database entry.
+- Editable fields in the dashboard:
+	- `vehicleType` (dropdown)
+	- `vehicleUsage` (dropdown)
+	- `lane` (dropdown)
+	- `specialCharacter` (dropdown)
+	- `notes` (free text)
+	- `validMeasurement` (True/False)
+- Read-only fields in the dashboard:
+	- `eventId`
+	- `dateTime`
+
+Dropdown configuration:
+
+- Dropdown values are loaded from `config/dashboard_dropdowns.json`.
+- You can customize option lists by editing this file.
+
+Example format:
+
+```json
+{
+  "vehicleType": ["Unknown", "Car", "Truck"],
+  "vehicleUsage": ["Unknown", "Private", "Commercial"],
+  "lane": ["Unknown", "Lane 1", "Lane 2"],
+  "specialCharacter": ["None", "Oversize", "Hazmat"]
+}
+```
 
 Optional consumer settings:
 
