@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 import sys
 import tempfile
+import sqlite3
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -147,6 +148,7 @@ class TestDashConsumer(unittest.TestCase):
 
 			recorder.tick()
 			self.assertIsNone(recorder.active_file)
+			recorder.stop()
 
 	def test_event_recorder_waits_for_next_event(self) -> None:
 		with tempfile.TemporaryDirectory() as tmp_dir:
@@ -196,6 +198,56 @@ class TestDashConsumer(unittest.TestCase):
 			self.assertEqual(len(x_vals), 2)
 			self.assertEqual(speed_vals, [55.0, 56.0])
 			self.assertEqual(distance_vals, [1000.0, 1005.0])
+
+	def test_recorder_creates_events_database_and_table(self) -> None:
+		with tempfile.TemporaryDirectory() as tmp_dir:
+			data_dir = Path(tmp_dir)
+			recorder = MeasurementEventRecorder(data_dir=data_dir, min_valid=1, gap_seconds=1.0)
+			recorder.stop()
+
+			db_path = data_dir / "events.db"
+			self.assertTrue(db_path.exists())
+
+			conn = sqlite3.connect(db_path)
+			try:
+				row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='events'").fetchone()
+				self.assertIsNotNone(row)
+			finally:
+				conn.close()
+
+	def test_recorder_inserts_event_row_on_event_creation(self) -> None:
+		with tempfile.TemporaryDirectory() as tmp_dir:
+			data_dir = Path(tmp_dir)
+			timeline = [0.0]
+
+			def monotonic_fn() -> float:
+				return timeline.pop(0) if timeline else 1.0
+
+			recorder = MeasurementEventRecorder(
+				data_dir=data_dir,
+				min_valid=1,
+				gap_seconds=1.0,
+				monotonic_fn=monotonic_fn,
+			)
+			recorder.process_record({"timestamp": "2026-04-16 10:00:00.000", "line": "N 055 1000"})
+			recorder.stop()
+
+			conn = sqlite3.connect(data_dir / "events.db")
+			try:
+				row = conn.execute(
+					'SELECT "Event ID", "Vehicle type", "Vehicle usage", "Lane", "Special character", "Notes", "Valid measurement" FROM events'
+				).fetchone()
+				self.assertIsNotNone(row)
+				assert row is not None
+				self.assertTrue(isinstance(row[0], str) and len(row[0]) > 0)
+				self.assertEqual(row[1], "")
+				self.assertEqual(row[2], "")
+				self.assertEqual(row[3], "")
+				self.assertEqual(row[4], "")
+				self.assertEqual(row[5], "")
+				self.assertEqual(row[6], 1)
+			finally:
+				conn.close()
 
 
 if __name__ == "__main__":

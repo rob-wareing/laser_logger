@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import sqlite3
 import sys
 import time
 import uuid
@@ -214,12 +215,14 @@ class MeasurementEventRecorder:
 		gap_seconds: float,
 		monotonic_fn: Callable[[], float] = time.monotonic,
 		open_fn: Callable[..., TextIO] = open,
+		db_path: Path | None = None,
 	) -> None:
 		self.data_dir = data_dir
 		self.min_valid = min_valid
 		self.gap_seconds = gap_seconds
 		self._monotonic_fn = monotonic_fn
 		self._open_fn = open_fn
+		self._db_path = db_path if db_path is not None else (self.data_dir / "events.db")
 
 		self.pending_valid: list[dict[str, str]] = []
 		self.pending_last_valid_ts: float | None = None
@@ -230,6 +233,52 @@ class MeasurementEventRecorder:
 		self.active_last_valid_ts: float | None = None
 
 		self.last_record: dict[str, str] | None = None
+		self._ensure_database()
+
+	def _ensure_database(self) -> None:
+		self.data_dir.mkdir(parents=True, exist_ok=True)
+		conn = sqlite3.connect(self._db_path)
+		try:
+			conn.execute(
+				"""
+				CREATE TABLE IF NOT EXISTS events (
+					"Event ID" TEXT PRIMARY KEY,
+					"Vehicle type" TEXT,
+					"Vehicle usage" TEXT,
+					"Lane" TEXT,
+					"Special character" TEXT,
+					"Notes" TEXT,
+					"Valid measurement" INTEGER,
+					"datetime" TEXT					
+				)
+				"""
+			)
+			conn.commit()
+		finally:
+			conn.close()
+
+	def _insert_event_row(self, event_id: str, valid_measurement: bool) -> None:
+		conn = sqlite3.connect(self._db_path)
+		try:
+			conn.execute(
+				"""
+				INSERT INTO events (
+					"Event ID",
+					"Vehicle type",
+					"Vehicle usage",
+					"Lane",
+					"Special character",
+					"Notes",
+					"Valid measurement",
+					"datetime"
+				)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				""",
+				(event_id, "", "", "", "", "", 1 if valid_measurement else 0, datetime.now().isoformat()),
+			)
+			conn.commit()
+		finally:
+			conn.close()
 
 	def _record_row(self, record: dict[str, str]) -> list[str]:
 		direction, speed, distance = parse_direction_speed_distance(record["line"])
@@ -239,12 +288,14 @@ class MeasurementEventRecorder:
 		self.data_dir.mkdir(parents=True, exist_ok=True)
 		file_name = datetime.now().strftime("%Y%m%d_%H%M%S_%f") + f"_{uuid.uuid4().hex}" + ".csv"
 		path = self.data_dir / file_name
+		event_id = path.stem
 		fh = self._open_fn(path, "w", newline="", encoding="utf-8")
 		writer = csv.writer(fh)
 		writer.writerow(["timestamp", "direction", "speed", "distance", "raw_line"])
 		for rec in seed_records:
 			writer.writerow(self._record_row(rec))
 		fh.flush()
+		self._insert_event_row(event_id=event_id, valid_measurement=True)
 		self.active_file = fh
 		self.active_writer = writer
 		self.active_path = path

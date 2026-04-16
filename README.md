@@ -73,6 +73,20 @@ When measurement state is started:
 - If no valid values are observed for longer than `--event-gap-seconds`, the current event is closed.
 - The consumer then waits for the next event and creates a new CSV when criteria are met again.
 
+Event database:
+
+- The consumer creates a SQLite database at `data/events.db`.
+- Table name: `events`.
+- A row is inserted whenever a new event CSV is created.
+- Columns:
+	- Event ID (unique, CSV naming convention)
+	- Vehicle type
+	- Vehicle usage
+	- Lane
+	- Special character
+	- Notes
+	- Valid measurement (True/False stored as 1/0)
+
 Optional consumer settings:
 
 ```bash
