@@ -1,0 +1,2 @@
+[console_scripts]
+serial-monitor = serial_monitor.cli:main

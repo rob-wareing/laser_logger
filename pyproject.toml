@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "serial-monitor"
+version = "0.1.0"
+description = "Simple CLI tool to print incoming serial data"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+	"pyserial>=3.5",
+	"dash>=2.17.0",
+]
+
+[project.scripts]
+serial-monitor = "serial_monitor.cli:main"
+serial-monitor-pop = "serial_monitor.ipc_client:main"
+serial-monitor-dash = "serial_monitor.dash_consumer:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

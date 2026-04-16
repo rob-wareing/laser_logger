@@ -1,0 +1,6 @@
+#!G:\speed_laser\stalker_xlr\.venv\Scripts\python.exe
+import sys
+from serial_monitor.dash_consumer import main
+
+if __name__ == '__main__':
+    sys.exit(main())

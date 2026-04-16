@@ -1,0 +1,15 @@
+README.md
+pyproject.toml
+src/serial_monitor/__init__.py
+src/serial_monitor/cli.py
+src/serial_monitor/output.py
+src/serial_monitor/reader.py
+src/serial_monitor/serial_connection.py
+src/serial_monitor.egg-info/PKG-INFO
+src/serial_monitor.egg-info/SOURCES.txt
+src/serial_monitor.egg-info/dependency_links.txt
+src/serial_monitor.egg-info/entry_points.txt
+src/serial_monitor.egg-info/requires.txt
+src/serial_monitor.egg-info/top_level.txt
+tests/test_cli.py
+tests/test_output.py
