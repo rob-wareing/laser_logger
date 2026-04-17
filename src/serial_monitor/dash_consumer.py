@@ -18,7 +18,7 @@ from .reader import parse_direction_speed_distance
 EVENT_COLUMNS = [
 	"eventId",
 	"vehicleType",
-	"vehicleUsage",
+	"vehicleClass",
 	"lane",
 	"specialCharacter",
 	"notes",
@@ -28,7 +28,7 @@ EVENT_COLUMNS = [
 
 DEFAULT_DROPDOWN_CONFIG: dict[str, list[str]] = {
 	"vehicleType": ["Unknown"],
-	"vehicleUsage": ["Unknown"],
+	"vehicleClass": ["Unknown"],
 	"lane": ["Unknown"],
 	"specialCharacter": ["None"],
 }
@@ -190,7 +190,7 @@ def _create_events_table(conn: sqlite3.Connection) -> None:
 		CREATE TABLE IF NOT EXISTS events (
 			eventId TEXT PRIMARY KEY,
 			vehicleType TEXT,
-			vehicleUsage TEXT,
+			vehicleClass TEXT,
 			lane TEXT,
 			specialCharacter TEXT,
 			notes TEXT,
@@ -229,7 +229,17 @@ def _map_legacy_event_row(row: dict[str, Any]) -> tuple[Any, ...]:
 		_row_value(row, "eventId", "Event ID", "event_id", default=str(uuid.uuid4()))
 	)
 	vehicle_type = str(_row_value(row, "vehicleType", "Vehicle type", default=""))
-	vehicle_usage = str(_row_value(row, "vehicleUsage", "Vehicle usage", default=""))
+	vehicle_class = str(
+		_row_value(
+			row,
+			"vehicleClass",
+			"Vehicle class",
+			"vehicleUsage",
+			"Vehicle usage",
+			"vehicelUseage",
+			default="",
+		)
+	)
 	lane = str(_row_value(row, "lane", "Lane", default=""))
 	special_character = str(_row_value(row, "specialCharacter", "Special character", default=""))
 	notes = str(_row_value(row, "notes", "Notes", default=""))
@@ -238,7 +248,7 @@ def _map_legacy_event_row(row: dict[str, Any]) -> tuple[Any, ...]:
 	return (
 		event_id,
 		vehicle_type,
-		vehicle_usage,
+		vehicle_class,
 		lane,
 		special_character,
 		notes,
@@ -253,7 +263,7 @@ def _insert_event_row(conn: sqlite3.Connection, values: tuple[Any, ...]) -> None
 		INSERT OR REPLACE INTO events (
 			eventId,
 			vehicleType,
-			vehicleUsage,
+			vehicleClass,
 			lane,
 			specialCharacter,
 			notes,
@@ -284,7 +294,7 @@ def fetch_latest_event_metadata(db_path: Path) -> dict[str, Any] | None:
 	try:
 		row = conn.execute(
 			"""
-			SELECT eventId, vehicleType, vehicleUsage, lane, specialCharacter, notes, validMeasurement, dateTime
+			SELECT eventId, vehicleType, vehicleClass, lane, specialCharacter, notes, validMeasurement, dateTime
 			FROM events
 			ORDER BY dateTime DESC, rowid DESC
 			LIMIT 1
@@ -305,7 +315,7 @@ def fetch_event_metadata_by_id(db_path: Path, event_id: str) -> dict[str, Any] |
 	try:
 		row = conn.execute(
 			"""
-			SELECT eventId, vehicleType, vehicleUsage, lane, specialCharacter, notes, validMeasurement, dateTime
+			SELECT eventId, vehicleType, vehicleClass, lane, specialCharacter, notes, validMeasurement, dateTime
 			FROM events
 			WHERE eventId = ?
 			LIMIT 1
@@ -324,7 +334,7 @@ def update_event_metadata(
 	*,
 	event_id: str,
 	vehicle_type: str,
-	vehicle_usage: str,
+	vehicle_class: str,
 	lane: str,
 	special_character: str,
 	notes: str,
@@ -338,7 +348,7 @@ def update_event_metadata(
 			"""
 			UPDATE events
 			SET vehicleType = ?,
-				vehicleUsage = ?,
+				vehicleClass = ?,
 				lane = ?,
 				specialCharacter = ?,
 				notes = ?,
@@ -347,7 +357,7 @@ def update_event_metadata(
 			""",
 			(
 				vehicle_type,
-				vehicle_usage,
+				vehicle_class,
 				lane,
 				special_character,
 				notes,
@@ -367,7 +377,7 @@ def format_latest_db_entry(entry: dict[str, Any] | None) -> str:
 	return (
 		f"EventID: {entry['eventId']} | "
 		f"VehicleType: {entry['vehicleType'] or '-'} | "
-		f"VehicleUsage: {entry['vehicleUsage'] or '-'} | "
+		f"VehicleClass: {entry['vehicleClass'] or '-'} | "
 		f"Lane: {entry['lane'] or '-'} | "
 		f"SpecialCharacter: {entry['specialCharacter'] or '-'} | "
 		f"ValidMeasurement: {bool(entry['validMeasurement'])} | "
@@ -639,65 +649,105 @@ def main(argv: list[str] | None = None) -> int:
 	data_dir = Path("data")
 	app.layout = html.Div(
 		[
-			html.H2("Serial Monitor - Latest Value"),
-			html.Div("Measurement state: idle", id="measurement-state", style={"marginBottom": "0.5rem", "color": "#444"}),
+			html.H1(
+				"Stalker XLR Speed Measurement Dashboard",
+				style={"marginBottom": "0.5rem", "width": "100%", "textAlign": "center"},
+			),
+			html.Hr(style={"margin": "0 0 1rem 0", "width": "100%", "border": "1px solid #ddd"}),
 			html.Div(
 				[
-					html.Button(
-						"Start Measurement",
-						id="start-measurement",
-						n_clicks=0,
-						style={"padding": "0.5rem 0.9rem"},
+					html.Div(
+						[
+							html.Div("Measurement state: idle", id="measurement-state", style={"color": "#444"}),
+							html.Button(
+								"Start Measurement",
+								id="start-measurement",
+								n_clicks=0,
+								style={"padding": "0.5rem 0.9rem"},
+							),
+							html.Button(
+								"Stop Measurement",
+								id="stop-measurement",
+								n_clicks=0,
+								style={"padding": "0.5rem 0.9rem"},
+							),
+						],
+						style={"display": "flex", "flexDirection": "column", "gap": "0.5rem", "width": "fit-content"},
 					),
-					html.Button(
-						"Stop Measurement",
-						id="stop-measurement",
-						n_clicks=0,
-						style={"padding": "0.5rem 0.9rem"},
+					html.Div(
+						[
+							html.Div("Waiting for data...", id="latest-line", style={"fontSize": "1.6rem", "fontWeight": "bold"}),
+							html.Div("", id="latest-ts", style={"marginTop": "0.5rem", "color": "#555"}),
+						],
+						style={"display": "flex", "flexDirection": "column", "justifyContent": "center"},
+					),
+					html.Div(
+						[
+							html.Div("Connection: unknown", id="status-connection"),
+							html.Div("Last update age: n/a", id="status-age"),
+							html.Div("Buffer length: 0", id="status-length"),
+						],
+						style={
+							"padding": "0.75rem",
+							"border": "1px solid #ddd",
+							"borderRadius": "0.5rem",
+							"backgroundColor": "#f8f9fb",
+							"display": "grid",
+							"gap": "0.25rem",
+							"minWidth": "220px",
+						},
 					),
 				],
-				style={"display": "flex", "gap": "0.5rem", "marginBottom": "0.75rem"},
+				style={"display": "flex", "gap": "1.25rem", "alignItems": "flex-start", "flexWrap": "wrap"},
 			),
-			html.Div("Waiting for data...", id="latest-line", style={"fontSize": "1.6rem", "fontWeight": "bold"}),
-			html.Div("", id="latest-ts", style={"marginTop": "0.5rem", "color": "#555"}),
-			html.Div(
-				[
-					html.Div("Connection: unknown", id="status-connection"),
-					html.Div("Last update age: n/a", id="status-age"),
-					html.Div("Buffer length: 0", id="status-length"),
-				],
-				style={
-					"marginTop": "1rem",
-					"padding": "0.75rem",
-					"border": "1px solid #ddd",
-					"borderRadius": "0.5rem",
-					"backgroundColor": "#f8f9fb",
-					"display": "grid",
-					"gap": "0.25rem",
-				},
-			),
+			html.Hr(style={"margin": "0 0 1rem 0", "width": "100%", "border": "1px solid #ddd"}),
 			html.Div("No database entries yet.", id="db-latest-entry", style={"marginTop": "1rem", "color": "#333"}),
 			html.Div(
 				[
-					html.Div("VehicleType"),
-					dcc.Dropdown(
-						id="input-vehicle-type",
-						options=[{"label": value, "value": value} for value in dropdown_config["vehicleType"]],
-					),
-					html.Div("VehicleUsage", style={"marginTop": "0.5rem"}),
-					dcc.Dropdown(
-						id="input-vehicle-usage",
-						options=[{"label": value, "value": value} for value in dropdown_config["vehicleUsage"]],
-					),
-					html.Div("Lane", style={"marginTop": "0.5rem"}),
-					dcc.Dropdown(
-						id="input-lane",
-						options=[{"label": value, "value": value} for value in dropdown_config["lane"]],
-					),
-					html.Div("SpecialCharacter", style={"marginTop": "0.5rem"}),
-					dcc.Dropdown(
-						id="input-special-character",
-						options=[{"label": value, "value": value} for value in dropdown_config["specialCharacter"]],
+					html.Div(
+						[
+							html.Div(
+								[
+									html.Div("VehicleType"),
+									dcc.Dropdown(
+										id="input-vehicle-type",
+										options=[{"label": value, "value": value} for value in dropdown_config["vehicleType"]],
+									),
+								],
+								style={"minWidth": "180px", "flex": "1 1 180px"},
+							),
+							html.Div(
+								[
+									html.Div("VehicleClass"),
+									dcc.Dropdown(
+										id="input-vehicle-class",
+										options=[{"label": value, "value": value} for value in dropdown_config["vehicleClass"]],
+									),
+								],
+								style={"minWidth": "180px", "flex": "1 1 180px"},
+							),
+							html.Div(
+								[
+									html.Div("Lane"),
+									dcc.Dropdown(
+										id="input-lane",
+										options=[{"label": value, "value": value} for value in dropdown_config["lane"]],
+									),
+								],
+								style={"minWidth": "180px", "flex": "1 1 180px"},
+							),
+							html.Div(
+								[
+									html.Div("SpecialCharacter"),
+									dcc.Dropdown(
+										id="input-special-character",
+										options=[{"label": value, "value": value} for value in dropdown_config["specialCharacter"]],
+									),
+								],
+								style={"minWidth": "180px", "flex": "1 1 180px"},
+							),
+						],
+						style={"display": "flex", "gap": "0.75rem", "flexWrap": "wrap", "alignItems": "flex-end"},
 					),
 					html.Div("Notes", style={"marginTop": "0.5rem"}),
 					dcc.Textarea(id="input-notes", style={"width": "100%", "height": "80px"}),
@@ -739,7 +789,7 @@ def main(argv: list[str] | None = None) -> int:
 
 	@app.callback(
 		Output("input-vehicle-type", "value"),
-		Output("input-vehicle-usage", "value"),
+		Output("input-vehicle-class", "value"),
 		Output("input-lane", "value"),
 		Output("input-special-character", "value"),
 		Output("input-notes", "value"),
@@ -754,7 +804,7 @@ def main(argv: list[str] | None = None) -> int:
 			return None, None, None, None, "", True
 		return (
 			entry["vehicleType"] or None,
-			entry["vehicleUsage"] or None,
+			entry["vehicleClass"] or None,
 			entry["lane"] or None,
 			entry["specialCharacter"] or None,
 			entry["notes"] or "",
@@ -766,7 +816,7 @@ def main(argv: list[str] | None = None) -> int:
 		Input("save-db-metadata", "n_clicks"),
 		State("latest-event-id", "data"),
 		State("input-vehicle-type", "value"),
-		State("input-vehicle-usage", "value"),
+		State("input-vehicle-class", "value"),
 		State("input-lane", "value"),
 		State("input-special-character", "value"),
 		State("input-notes", "value"),
@@ -776,7 +826,7 @@ def main(argv: list[str] | None = None) -> int:
 		n_clicks: int | None,
 		event_id: str | None,
 		vehicle_type: str | None,
-		vehicle_usage: str | None,
+		vehicle_class: str | None,
 		lane: str | None,
 		special_character: str | None,
 		notes: str | None,
@@ -790,7 +840,7 @@ def main(argv: list[str] | None = None) -> int:
 			db_path,
 			event_id=event_id,
 			vehicle_type=vehicle_type or "",
-			vehicle_usage=vehicle_usage or "",
+			vehicle_class=vehicle_class or "",
 			lane=lane or "",
 			special_character=special_character or "",
 			notes=notes or "",

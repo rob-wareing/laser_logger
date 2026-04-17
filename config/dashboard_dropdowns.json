@@ -1,13 +1,15 @@
 {
   "vehicleType": [
-    "Unknown",
+    "Other",
     "Car",
+    "SUV",
+    "Ute",
     "Truck",
     "Bus",
     "Motorcycle",
     "Van"
   ],
-  "vehicleUsage": [
+  "vehicleClass": [
     "Unknown",
     "Private",
     "Commercial",

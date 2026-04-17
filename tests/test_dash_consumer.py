@@ -222,7 +222,7 @@ class TestDashConsumer(unittest.TestCase):
 					[
 						"eventId",
 						"vehicleType",
-						"vehicleUsage",
+						"vehicleClass",
 						"lane",
 						"specialCharacter",
 						"notes",
@@ -253,7 +253,7 @@ class TestDashConsumer(unittest.TestCase):
 			conn = sqlite3.connect(data_dir / "events.db")
 			try:
 				row = conn.execute(
-					"SELECT eventId, vehicleType, vehicleUsage, lane, specialCharacter, notes, validMeasurement, dateTime FROM events"
+					"SELECT eventId, vehicleType, vehicleClass, lane, specialCharacter, notes, validMeasurement, dateTime FROM events"
 				).fetchone()
 				self.assertIsNotNone(row)
 				assert row is not None
@@ -272,12 +272,12 @@ class TestDashConsumer(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as tmp_dir:
 			config_path = Path(tmp_dir) / "dropdowns.json"
 			config_path.write_text(
-				'{"vehicleType": ["Car"], "vehicleUsage": ["Private"], "lane": ["Lane 1"], "specialCharacter": ["None"]}',
+				'{"vehicleType": ["Car"], "vehicleClass": ["Private"], "lane": ["Lane 1"], "specialCharacter": ["None"]}',
 				encoding="utf-8",
 			)
 			loaded = load_dropdown_config(config_path)
 			self.assertEqual(loaded["vehicleType"], ["Car"])
-			self.assertEqual(loaded["vehicleUsage"], ["Private"])
+			self.assertEqual(loaded["vehicleClass"], ["Private"])
 			self.assertEqual(loaded["lane"], ["Lane 1"])
 			self.assertEqual(loaded["specialCharacter"], ["None"])
 
@@ -297,7 +297,7 @@ class TestDashConsumer(unittest.TestCase):
 				db_path,
 				event_id=str(entry["eventId"]),
 				vehicle_type="Car",
-				vehicle_usage="Private",
+				vehicle_class="Private",
 				lane="Lane 1",
 				special_character="None",
 				notes="Observed normally",
@@ -309,7 +309,7 @@ class TestDashConsumer(unittest.TestCase):
 			self.assertIsNotNone(updated_entry)
 			assert updated_entry is not None
 			self.assertEqual(updated_entry["vehicleType"], "Car")
-			self.assertEqual(updated_entry["vehicleUsage"], "Private")
+			self.assertEqual(updated_entry["vehicleClass"], "Private")
 			self.assertEqual(updated_entry["lane"], "Lane 1")
 			self.assertEqual(updated_entry["specialCharacter"], "None")
 			self.assertEqual(updated_entry["notes"], "Observed normally")
@@ -321,7 +321,7 @@ class TestDashConsumer(unittest.TestCase):
 			{
 				"eventId": "event-1",
 				"vehicleType": "Car",
-				"vehicleUsage": "Private",
+				"vehicleClass": "Private",
 				"lane": "Lane 1",
 				"specialCharacter": "None",
 				"notes": "n",
@@ -330,6 +330,7 @@ class TestDashConsumer(unittest.TestCase):
 			}
 		)
 		self.assertIn("EventID: event-1", text)
+		self.assertIn("VehicleClass: Private", text)
 		self.assertIn("DateTime: 2026-04-16T10:00:00", text)
 
 

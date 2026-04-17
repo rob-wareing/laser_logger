@@ -81,7 +81,7 @@ Event database:
 - Column names:
 	- `eventId` (unique, CSV naming convention)
 	- `vehicleType`
-	- `vehicleUsage`
+	- `vehicleClass`
 	- `lane`
 	- `specialCharacter`
 	- `notes`
@@ -93,7 +93,7 @@ Dashboard database metadata editor:
 - The dashboard shows the latest database entry.
 - Editable fields in the dashboard:
 	- `vehicleType` (dropdown)
-	- `vehicleUsage` (dropdown)
+	- `vehicleClass` (dropdown)
 	- `lane` (dropdown)
 	- `specialCharacter` (dropdown)
 	- `notes` (free text)
@@ -112,7 +112,7 @@ Example format:
 ```json
 {
   "vehicleType": ["Unknown", "Car", "Truck"],
-  "vehicleUsage": ["Unknown", "Private", "Commercial"],
+	"vehicleClass": ["Unknown", "Private", "Commercial"],
   "lane": ["Unknown", "Lane 1", "Lane 2"],
   "specialCharacter": ["None", "Oversize", "Hazmat"]
 }
