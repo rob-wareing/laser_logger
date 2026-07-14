@@ -10,11 +10,14 @@
     "Van"
   ],
   "vehicleClass": [
-    "Unknown",
-    "Private",
-    "Commercial",
-    "Emergency",
-    "Government"
+    "LC (motorcycle)",
+    "MA (passenger car)",
+    "MB (forward control passenger vehicle)",
+    "MC (off-road passenger vehicle)",
+    "NA (light goods vehicle)",
+    "NB (medium goods vehicle)",
+    "NC (heavy goods vehicle)",
+    "Other"
   ],
   "lane": [
     "Unknown",
@@ -25,9 +28,10 @@
   ],
   "specialCharacter": [
     "None",
-    "Oversize",
-    "Hazmat",
-    "Escort",
-    "Abnormal"
+    "Loud exhaust",
+    "Bang or rattle",
+    "Loud tyres",
+    "Whistle",
+    "Other"
   ]
 }

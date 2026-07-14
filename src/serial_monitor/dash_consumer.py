@@ -225,26 +225,14 @@ def _as_int_bool(value: Any) -> int:
 
 
 def _map_legacy_event_row(row: dict[str, Any]) -> tuple[Any, ...]:
-	event_id = str(
-		_row_value(row, "eventId", "Event ID", "event_id", default=str(uuid.uuid4()))
-	)
-	vehicle_type = str(_row_value(row, "vehicleType", "Vehicle type", default=""))
-	vehicle_class = str(
-		_row_value(
-			row,
-			"vehicleClass",
-			"Vehicle class",
-			"vehicleUsage",
-			"Vehicle usage",
-			"vehicelUseage",
-			default="",
-		)
-	)
-	lane = str(_row_value(row, "lane", "Lane", default=""))
-	special_character = str(_row_value(row, "specialCharacter", "Special character", default=""))
-	notes = str(_row_value(row, "notes", "Notes", default=""))
-	valid_measurement = _as_int_bool(_row_value(row, "validMeasurement", "Valid measurement", default=0))
-	date_time = str(_row_value(row, "dateTime", "datetime", "DateTime", default=datetime.now().isoformat()))
+	event_id = str(_row_value(row, "eventId", default=str(uuid.uuid4())))
+	vehicle_type = str(_row_value(row, "vehicleType", default=""))
+	vehicle_class = str(_row_value(row, "vehicleClass", default=""))
+	lane = str(_row_value(row, "lane", default=""))
+	special_character = str(_row_value(row, "specialCharacter", default=""))
+	notes = str(_row_value(row, "notes", default=""))
+	valid_measurement = _as_int_bool(_row_value(row, "validMeasurement", default=0))
+	date_time = str(_row_value(row, "dateTime", default=datetime.now().isoformat()))
 	return (
 		event_id,
 		vehicle_type,
@@ -327,6 +315,30 @@ def fetch_event_metadata_by_id(db_path: Path, event_id: str) -> dict[str, Any] |
 		return {key: row[key] for key in EVENT_COLUMNS}
 	finally:
 		conn.close()
+
+
+def fetch_event_ids(db_path: Path) -> list[str]:
+	if not db_path.exists():
+		return []
+	conn = sqlite3.connect(db_path)
+	try:
+		rows = conn.execute(
+			"""
+			SELECT eventId
+			FROM events
+			ORDER BY dateTime DESC, rowid DESC
+			"""
+		).fetchall()
+		return [str(row[0]) for row in rows if row and isinstance(row[0], str)]
+	finally:
+		conn.close()
+
+
+def resolve_event_csv_path(data_dir: Path, event_id: str | None) -> Path | None:
+	if not event_id:
+		return None
+	path = data_dir / f"{event_id}.csv"
+	return path if path.exists() else None
 
 
 def update_event_metadata(
@@ -632,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
 		parser.error("--event-gap-seconds must be greater than zero")
 
 	try:
-		from dash import Dash, Input, Output, State, dcc, html
+		from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 	except ImportError:
 		print("Dash is not installed. Install dependencies with: pip install -e .", file=sys.stderr)
 		return 2
@@ -704,6 +716,14 @@ def main(argv: list[str] | None = None) -> int:
 			html.Div("No database entries yet.", id="db-latest-entry", style={"marginTop": "1rem", "color": "#333"}),
 			html.Div(
 				[
+					html.Button("Previous", id="previous-event", n_clicks=0),
+					html.Button("Next", id="next-event", n_clicks=0),
+					html.Button("Current", id="current-event", n_clicks=0),
+				],
+				style={"display": "flex", "gap": "0.5rem", "marginTop": "0.5rem"},
+			),
+			html.Div(
+				[
 					html.Div(
 						[
 							html.Div(
@@ -766,7 +786,7 @@ def main(argv: list[str] | None = None) -> int:
 				],
 				style={"marginTop": "1rem", "padding": "0.75rem", "border": "1px solid #ddd", "borderRadius": "0.5rem"},
 			),
-			dcc.Store(id="latest-event-id"),
+			dcc.Store(id="selected-event-id"),
 			dcc.Graph(id="recent-event-plot", style={"marginTop": "1rem", "height": "340px"}),
 			dcc.Interval(id="refresh", interval=args.refresh_ms, n_intervals=0),
 		],
@@ -775,15 +795,46 @@ def main(argv: list[str] | None = None) -> int:
 
 	@app.callback(
 		Output("db-latest-entry", "children"),
-		Output("latest-event-id", "data"),
+		Output("selected-event-id", "data"),
 		Input("refresh", "n_intervals"),
+		Input("previous-event", "n_clicks"),
+		Input("next-event", "n_clicks"),
+		Input("current-event", "n_clicks"),
+		State("selected-event-id", "data"),
 	)
-	def _refresh_latest_db(_n: int):
+	def _refresh_latest_db(
+		_n: int,
+		_previous_clicks: int,
+		_next_clicks: int,
+		_current_clicks: int,
+		selected_event_id: str | None,
+	):
 		try:
-			entry = fetch_latest_event_metadata(db_path)
+			event_ids = fetch_event_ids(db_path)
+			if not event_ids:
+				return format_latest_db_entry(None), None
+
+			new_selected_event_id = selected_event_id
+			if new_selected_event_id not in event_ids:
+				new_selected_event_id = event_ids[0]
+			elif ctx.triggered_id == "current-event":
+				new_selected_event_id = event_ids[0]
+			elif ctx.triggered_id == "previous-event":
+				current_idx = event_ids.index(new_selected_event_id)
+				if current_idx < len(event_ids) - 1:
+					new_selected_event_id = event_ids[current_idx + 1]
+			elif ctx.triggered_id == "next-event":
+				current_idx = event_ids.index(new_selected_event_id)
+				if current_idx > 0:
+					new_selected_event_id = event_ids[current_idx - 1]
+
+			entry = fetch_event_metadata_by_id(db_path, new_selected_event_id)
 			if entry is None:
 				return format_latest_db_entry(None), None
-			return format_latest_db_entry(entry), entry["eventId"]
+
+			if new_selected_event_id == selected_event_id:
+				return format_latest_db_entry(entry), no_update
+			return format_latest_db_entry(entry), new_selected_event_id
 		except sqlite3.Error as exc:
 			return f"Database error: {exc}", None
 
@@ -794,7 +845,7 @@ def main(argv: list[str] | None = None) -> int:
 		Output("input-special-character", "value"),
 		Output("input-notes", "value"),
 		Output("input-valid-measurement", "value"),
-		Input("latest-event-id", "data"),
+		Input("selected-event-id", "data"),
 	)
 	def _load_latest_metadata(event_id: str | None):
 		if not event_id:
@@ -814,7 +865,7 @@ def main(argv: list[str] | None = None) -> int:
 	@app.callback(
 		Output("db-save-status", "children"),
 		Input("save-db-metadata", "n_clicks"),
-		State("latest-event-id", "data"),
+		State("selected-event-id", "data"),
 		State("input-vehicle-type", "value"),
 		State("input-vehicle-class", "value"),
 		State("input-lane", "value"),
@@ -868,8 +919,9 @@ def main(argv: list[str] | None = None) -> int:
 		Input("refresh", "n_intervals"),
 		Input("start-measurement", "n_clicks"),
 		Input("stop-measurement", "n_clicks"),
+		Input("selected-event-id", "data"),
 	)
-	def _refresh(_n: int, start_clicks: int | None, stop_clicks: int | None):
+	def _refresh(_n: int, start_clicks: int | None, stop_clicks: int | None, selected_event_id: str | None):
 		state = measurement_state_from_clicks(start_clicks, stop_clicks)
 		try:
 			if state == "Measurement state: started":
@@ -880,6 +932,7 @@ def main(argv: list[str] | None = None) -> int:
 				recorder.stop()
 
 			record, buffer_length = fetch_dashboard_state(args.ipc_host, args.ipc_port, args.ipc_timeout)
+			plot_path = resolve_event_csv_path(data_dir, selected_event_id) or recorder.active_path
 			display_record = record or recorder.last_record
 			if display_record is None:
 				return (
@@ -888,7 +941,7 @@ def main(argv: list[str] | None = None) -> int:
 					"Connection: connected",
 					"Last update age: n/a",
 					f"Buffer length: {buffer_length}",
-					build_recent_event_figure(data_dir=data_dir, active_path=recorder.active_path),
+					build_recent_event_figure(data_dir=data_dir, active_path=plot_path),
 				)
 			return (
 				format_latest_value_display(display_record["line"]),
@@ -896,7 +949,7 @@ def main(argv: list[str] | None = None) -> int:
 				"Connection: connected",
 				f"Last update age: {format_age(display_record['timestamp'])}",
 				f"Buffer length: {buffer_length}",
-				build_recent_event_figure(data_dir=data_dir, active_path=recorder.active_path),
+				build_recent_event_figure(data_dir=data_dir, active_path=plot_path),
 			)
 		except (OSError, json.JSONDecodeError, RuntimeError) as exc:
 			return (
@@ -905,7 +958,7 @@ def main(argv: list[str] | None = None) -> int:
 				"Connection: error",
 				"Last update age: n/a",
 				"Buffer length: n/a",
-				build_recent_event_figure(data_dir=data_dir, active_path=recorder.active_path),
+				build_recent_event_figure(data_dir=data_dir, active_path=resolve_event_csv_path(data_dir, selected_event_id) or recorder.active_path),
 			)
 
 	try:
